@@ -1,0 +1,422 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths-ignore: ['signing/**', '**.md']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Create signing key (first run only)
+        run: |
+          if [ ! -f signing/fm.keystore ]; then
+            mkdir -p signing
+            keytool -genkeypair -keystore signing/fm.keystore -storepass followme-sideload -keypass followme-sideload \
+              -alias fm -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=Follow Me"
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add signing/fm.keystore
+            git commit -m "Add APK signing key"
+            git push
+          fi
+
+      - name: Prepare web files and Capacitor project
+        run: |
+          B="$RUNNER_TEMP/b"
+          mkdir -p "$B/www"
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'signing' --exclude '*.md' ./ "$B/www/"
+          cp icon512.png "$B/icon.png" 2>/dev/null || true
+          cd "$B"
+          npm init -y >/dev/null
+          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "app.followme.game",
+            "appName": "Follow Me",
+            "webDir": "www",
+            "backgroundColor": "#111111",
+            "server": { "androidScheme": "https" },
+            "android": { "backgroundColor": "#111111" }
+          }
+          EOF
+          npx cap add android
+          echo "B=$B" >> "$GITHUB_ENV"
+
+      - name: Add native plugin, permissions and icons
+        run: |
+          command -v convert >/dev/null || sudo apt-get install -y imagemagick
+          cd "$B/android"
+          J=app/src/main/java/app/followme/game
+          mkdir -p "$J"
+          cat > "$J/MainActivity.java" <<'EOF'
+          package app.followme.game;
+
+          import android.content.res.Configuration;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(FMNativePlugin.class);
+                  super.onCreate(savedInstanceState);
+              }
+
+              @Override
+              public void onUserLeaveHint() {
+                  super.onUserLeaveHint();
+                  FMNativePlugin.onLeave(this);
+              }
+
+              @Override
+              public void onPictureInPictureModeChanged(boolean inPip, Configuration cfg) {
+                  super.onPictureInPictureModeChanged(inPip, cfg);
+                  FMNativePlugin.onPip(inPip);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) FMNativePlugin.reapply(this);
+              }
+          }
+          EOF
+          cat > "$J/FMNativePlugin.java" <<'EOF'
+          package app.followme.game;
+
+          import android.app.Activity;
+          import android.app.ActivityManager;
+          import android.app.NotificationManager;
+          import android.app.PictureInPictureParams;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.content.pm.ActivityInfo;
+          import android.content.pm.PackageManager;
+          import android.os.BatteryManager;
+          import android.os.Build;
+          import android.os.PowerManager;
+          import android.provider.Settings;
+          import android.util.Rational;
+          import android.view.Display;
+          import android.view.View;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "FMNative")
+          public class FMNativePlugin extends Plugin {
+              static FMNativePlugin inst;
+              static boolean autoPip = false;
+              static boolean immersiveOn = false;
+              private BroadcastReceiver batt;
+
+              @Override
+              public void load() {
+                  inst = this;
+                  batt = new BroadcastReceiver() {
+                      @Override public void onReceive(Context c, Intent i) { notifyListeners("battery", batteryObj()); }
+                  };
+                  IntentFilter f = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+                  f.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+                  getContext().registerReceiver(batt, f);
+              }
+
+              @Override
+              protected void handleOnDestroy() {
+                  try { getContext().unregisterReceiver(batt); } catch (Exception e) { }
+                  restoreDnd();
+              }
+
+              private SharedPreferences sp() { return getContext().getSharedPreferences("fm_native", Context.MODE_PRIVATE); }
+              private NotificationManager nm() { return (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE); }
+
+              /* ---------- battery ---------- */
+              private JSObject batteryObj() {
+                  Intent i = getContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  int lvl = i != null ? i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1;
+                  int sc = i != null ? i.getIntExtra(BatteryManager.EXTRA_SCALE, 100) : 100;
+                  int st = i != null ? i.getIntExtra(BatteryManager.EXTRA_STATUS, -1) : -1;
+                  PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                  JSObject o = new JSObject();
+                  o.put("level", sc > 0 && lvl >= 0 ? Math.round(100f * lvl / sc) : -1);
+                  o.put("charging", st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL);
+                  o.put("saver", pm != null && pm.isPowerSaveMode());
+                  return o;
+              }
+
+              @PluginMethod
+              public void battery(PluginCall call) { call.resolve(batteryObj()); }
+
+              /* ---------- screen pinning ---------- */
+              @PluginMethod
+              public void pinStart(final PluginCall call) {
+                  getActivity().runOnUiThread(new Runnable() { public void run() {
+                      try { getActivity().startLockTask(); call.resolve(); } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+                  }});
+              }
+
+              @PluginMethod
+              public void pinStop(final PluginCall call) {
+                  getActivity().runOnUiThread(new Runnable() { public void run() {
+                      try { getActivity().stopLockTask(); } catch (Exception e) { }
+                      call.resolve();
+                  }});
+              }
+
+              @PluginMethod
+              public void pinState(PluginCall call) {
+                  ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+                  JSObject o = new JSObject();
+                  o.put("locked", am != null && am.getLockTaskModeState() != ActivityManager.LOCK_TASK_MODE_NONE);
+                  call.resolve(o);
+              }
+
+              /* ---------- do not disturb ---------- */
+              @PluginMethod
+              public void dndAccess(PluginCall call) {
+                  JSObject o = new JSObject();
+                  o.put("granted", nm().isNotificationPolicyAccessGranted());
+                  call.resolve(o);
+              }
+
+              @PluginMethod
+              public void dndSettings(PluginCall call) {
+                  Intent i = new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  getContext().startActivity(i);
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void dndSet(PluginCall call) {
+                  boolean on = call.getBoolean("on", false);
+                  NotificationManager n = nm();
+                  SharedPreferences s = sp();
+                  if (!on) { restoreDnd(); call.resolve(); return; }
+                  if (!n.isNotificationPolicyAccessGranted()) { call.reject("no_access"); return; }
+                  if (!s.getBoolean("dnd", false)) {
+                      NotificationManager.Policy p = n.getNotificationPolicy();
+                      s.edit().putBoolean("dnd", true)
+                          .putInt("dnd_filter", n.getCurrentInterruptionFilter())
+                          .putInt("dnd_cat", p.priorityCategories)
+                          .putInt("dnd_call", p.priorityCallSenders)
+                          .putInt("dnd_msg", p.priorityMessageSenders)
+                          .putInt("dnd_fx", p.suppressedVisualEffects).apply();
+                  }
+                  int cats = NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS;
+                  if (Build.VERSION.SDK_INT >= 28) cats |= NotificationManager.Policy.PRIORITY_CATEGORY_MEDIA;
+                  n.setNotificationPolicy(new NotificationManager.Policy(cats, 0, 0, s.getInt("dnd_fx", 0)));
+                  n.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY);
+                  call.resolve();
+              }
+
+              private void restoreDnd() {
+                  try {
+                      SharedPreferences s = sp();
+                      if (!s.getBoolean("dnd", false)) return;
+                      NotificationManager n = nm();
+                      if (n.isNotificationPolicyAccessGranted()) {
+                          n.setNotificationPolicy(new NotificationManager.Policy(s.getInt("dnd_cat", 0), s.getInt("dnd_call", 0), s.getInt("dnd_msg", 0), s.getInt("dnd_fx", 0)));
+                          n.setInterruptionFilter(s.getInt("dnd_filter", NotificationManager.INTERRUPTION_FILTER_ALL));
+                      }
+                      s.edit().putBoolean("dnd", false).apply();
+                  } catch (Exception e) { }
+              }
+
+              /* ---------- orientation ---------- */
+              @PluginMethod
+              public void orientation(PluginCall call) {
+                  String m = call.getString("mode", "auto");
+                  final int o = "portrait".equals(m) ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                      : "landscape".equals(m) ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                      : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                  getActivity().runOnUiThread(new Runnable() { public void run() { getActivity().setRequestedOrientation(o); }});
+                  call.resolve();
+              }
+
+              /* ---------- picture in picture ---------- */
+              private static PictureInPictureParams pipParams(int w, int h) {
+                  return new PictureInPictureParams.Builder().setAspectRatio(new Rational(Math.max(1, w), Math.max(1, h))).build();
+              }
+
+              @PluginMethod
+              public void pipEnter(final PluginCall call) {
+                  final Activity a = getActivity();
+                  if (!a.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) { call.reject("no_pip"); return; }
+                  final int w = call.getInt("w", 9), h = call.getInt("h", 16);
+                  a.runOnUiThread(new Runnable() { public void run() {
+                      try { a.enterPictureInPictureMode(pipParams(w, h)); call.resolve(); } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+                  }});
+              }
+
+              @PluginMethod
+              public void pipAuto(PluginCall call) { autoPip = call.getBoolean("on", false); call.resolve(); }
+
+              static void onLeave(Activity a) {
+                  if (!autoPip) return;
+                  try { a.enterPictureInPictureMode(pipParams(9, 16)); } catch (Exception e) { }
+              }
+
+              static void onPip(boolean on) {
+                  if (inst == null) return;
+                  JSObject o = new JSObject();
+                  o.put("on", on);
+                  inst.notifyListeners("pip", o);
+              }
+
+              /* ---------- fullscreen / immersive ---------- */
+              @PluginMethod
+              public void immersive(PluginCall call) {
+                  immersiveOn = call.getBoolean("on", false);
+                  getActivity().runOnUiThread(new Runnable() { public void run() { reapply(getActivity()); }});
+                  call.resolve();
+              }
+
+              static void reapply(Activity a) {
+                  Window w = a.getWindow();
+                  View d = w.getDecorView();
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      WindowManager.LayoutParams lp = w.getAttributes();
+                      lp.layoutInDisplayCutoutMode = immersiveOn ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                      w.setAttributes(lp);
+                  }
+                  d.setSystemUiVisibility(immersiveOn
+                      ? (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+                      : View.SYSTEM_UI_FLAG_VISIBLE);
+              }
+
+              /* ---------- eco: keep awake, real brightness, 60 Hz cap ---------- */
+              @PluginMethod
+              public void keepAwake(PluginCall call) {
+                  final boolean on = call.getBoolean("on", false);
+                  getActivity().runOnUiThread(new Runnable() { public void run() {
+                      Window w = getActivity().getWindow();
+                      if (on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                      else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  }});
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void brightness(PluginCall call) {
+                  final int pct = call.getInt("pct", 0);
+                  getActivity().runOnUiThread(new Runnable() { public void run() {
+                      Window w = getActivity().getWindow();
+                      WindowManager.LayoutParams lp = w.getAttributes();
+                      lp.screenBrightness = pct <= 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : Math.max(0.01f, Math.min(1f, pct / 100f));
+                      w.setAttributes(lp);
+                  }});
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void lowRefresh(PluginCall call) {
+                  final boolean on = call.getBoolean("on", false);
+                  getActivity().runOnUiThread(new Runnable() { public void run() {
+                      Activity a = getActivity();
+                      Window w = a.getWindow();
+                      WindowManager.LayoutParams lp = w.getAttributes();
+                      lp.preferredDisplayModeId = 0;
+                      if (on) {
+                          Display d = a.getWindowManager().getDefaultDisplay();
+                          Display.Mode cur = d.getMode(), best = null;
+                          for (Display.Mode m : d.getSupportedModes()) {
+                              if (m.getPhysicalWidth() != cur.getPhysicalWidth() || m.getPhysicalHeight() != cur.getPhysicalHeight()) continue;
+                              if (m.getRefreshRate() < 59.5f) continue;
+                              if (best == null || m.getRefreshRate() < best.getRefreshRate()) best = m;
+                          }
+                          if (best != null) lp.preferredDisplayModeId = best.getModeId();
+                      }
+                      w.setAttributes(lp);
+                  }});
+                  call.resolve();
+              }
+          }
+          EOF
+          python3 - <<'EOF'
+          p = 'app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          perms = ''.join('    <uses-permission android:name="android.permission.%s" />\n' % x for x in
+              ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS', 'VIBRATE', 'WAKE_LOCK', 'ACCESS_NOTIFICATION_POLICY'])
+          perms += '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
+          assert '<activity' in s and '</manifest>' in s
+          s = s.replace('<activity', '<activity android:supportsPictureInPicture="true" android:resizeableActivity="true"', 1)
+          s = s.replace('</manifest>', perms + '</manifest>')
+          open(p, 'w', encoding='utf-8').write(s)
+          g = 'variables.gradle'
+          v = open(g, encoding='utf-8').read().replace('minSdkVersion = 22', 'minSdkVersion = 26')
+          open(g, 'w', encoding='utf-8').write(v)
+          b = 'app/build.gradle'
+          t = open(b, encoding='utf-8').read()
+          import os
+          n = os.environ.get('RUN_NUMBER', '1')
+          t = t.replace('versionCode 1', 'versionCode ' + n).replace('versionName "1.0"', 'versionName "1.' + n + '"')
+          open(b, 'w', encoding='utf-8').write(t)
+          EOF
+          R=app/src/main/res
+          if [ -f ../icon.png ]; then
+            rm -rf $R/mipmap-anydpi-v26
+            for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              d=${pair%%:*}; s=${pair##*:}
+              for n in ic_launcher ic_launcher_round ic_launcher_foreground; do
+                convert ../icon.png -resize ${s}x${s} $R/mipmap-$d/$n.png
+              done
+            done
+          fi
+          find $R -name 'splash.png' -exec convert -size 480x800 xc:'#111111' {} \;
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+
+      - name: Build and sign APK
+        run: |
+          cd "$B"
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease -x lintVitalRelease --no-daemon
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$B/aligned.apk"
+          "$BT/apksigner" sign --ks "$GITHUB_WORKSPACE/signing/fm.keystore" --ks-pass pass:followme-sideload \
+            --key-pass pass:followme-sideload --ks-key-alias fm --out "$GITHUB_WORKSPACE/FollowMe.apk" "$B/aligned.apk"
+          "$BT/apksigner" verify "$GITHUB_WORKSPACE/FollowMe.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FollowMe-apk
+          path: FollowMe.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag -y || true
+          gh release create latest FollowMe.apk --title "Follow Me (latest APK)" --notes "Build ${{ github.run_number }}" --latest
