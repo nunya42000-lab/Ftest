@@ -2,7 +2,81 @@
 // modal's live iframe, ?vpPreview=1&vpBucket=split66 (etc) forces detectViewportBucket() to
 // report that bucket regardless of the real device's screen/window ratio, so the preview can
 // show any bucket without physically resizing the browser window.
-window.__fmBuildMarker = 'v170-practice-cursor-wrap';
+window.__fmBuildMarker = 'v171-apk-bridge';
+
+/* ===== Android APK bridge (Capacitor). Inert in the browser / PWA: FMN stays null. ===== */
+const FMN = (() => {
+	try {
+		const C = window.Capacitor;
+		if (!C) return null;
+		const native = (typeof C.isNativePlatform === 'function' && C.isNativePlatform()) || (typeof C.getPlatform === 'function' && C.getPlatform() === 'android');
+		if (!native) return null;
+		return (C.Plugins && C.Plugins.FMNative) || (C.registerPlugin ? C.registerPlugin('FMNative') : null);
+	} catch (e) { return null; }
+})();
+window.FMN = FMN;
+window.isApk = !!FMN;
+if (FMN) document.documentElement.classList.add('is-apk');
+const fmn = (m, a) => {
+	if (!FMN) return Promise.resolve(null);
+	try { return Promise.resolve(FMN[m](a || {})).catch(e => { console.warn('[APK]', m, e && (e.message || e)); return null; }); }
+	catch (e) { return Promise.resolve(null); }
+};
+let _apkPinTimer = null;
+function apkPinWatch(on) {
+	clearInterval(_apkPinTimer);
+	if (!FMN || !on) return;
+	let seen = false, ticks = 0;
+	_apkPinTimer = setInterval(async () => {
+		const s = await fmn('pinState');
+		if (!s || !appSettings.isPinnedModeEnabled) return;
+		ticks++;
+		if (s.locked) { seen = true; return; }
+		if (seen || ticks > 14) {
+			clearInterval(_apkPinTimer);
+			appSettings.isPinnedModeEnabled = false;
+			saveState();
+			const b = document.getElementById('headerpinnedbtn');
+			if (b) b.classList.remove('ring-2', 'ring-emerald-500');
+			exitPinnedMode();
+			showToast(seen ? 'Pinned Mode off 📌' : 'Android screen pinning was not allowed. Enable Settings > Security > App pinning');
+		}
+	}, 1500);
+}
+window.apkApplyEco = function(active, cfg) {
+	if (!FMN) return;
+	cfg = cfg || {};
+	fmn('brightness', { pct: active ? (cfg.hwBrightPct || 0) : 0 });
+	fmn('lowRefresh', { on: !!(active && cfg.lowRefresh) });
+	clearTimeout(window.__apkAwakeTimer);
+	if (appSettings.isWakeLockEnabled) {
+		fmn('keepAwake', { on: true });
+		if (active && cfg.limitWakeLock) window.__apkAwakeTimer = setTimeout(() => fmn('keepAwake', { on: false }), (cfg.wakeLockLimitSeconds || 300) * 1000);
+	}
+};
+function apkAutoEco(b) {
+	const cfg = appSettings.ecoModeConfig || {};
+	if (!b || appSettings.isEcoModeEnabled || b.charging) return;
+	const low = (cfg.autoBattPct || 0) > 0 && b.level >= 0 && b.level <= cfg.autoBattPct;
+	if (!(low || (cfg.autoOnSaver && b.saver))) return;
+	appSettings.isEcoModeEnabled = true;
+	document.body.classList.add('eco-mode');
+	const t = document.getElementById('ecoToggle'); if (t) t.checked = true;
+	if (typeof window.updateProximitySensorState === 'function') window.updateProximitySensorState();
+	if (window.modules && window.modules.settings) window.modules.settings.applyEcoModeConfig();
+	saveState();
+	showToast(low ? `Eco Mode on: battery ${b.level}% 🔋` : 'Eco Mode on: Battery Saver 🔋');
+}
+window.addEventListener('load', () => {
+	if (!FMN) return;
+	try { FMN.addListener('pip', d => { document.body.classList.toggle('pip-native', !!(d && d.on)); if (typeof triggerRotationRecompute === 'function') setTimeout(triggerRotationRecompute, 150); }); } catch (e) {}
+	try { FMN.addListener('battery', d => apkAutoEco(d)); } catch (e) {}
+	fmn('pipAuto', { on: !!appSettings.apkAutoPip });
+	fmn('battery').then(apkAutoEco);
+	window.apkApplyEco(!!appSettings.isEcoModeEnabled, appSettings.ecoModeConfig);
+	if (appSettings.isWakeLockEnabled) fmn('keepAwake', { on: true });
+	fmn('dndSet', { on: false });
+});
 (function() {
 	try {
 		const params = new URLSearchParams(location.search);
@@ -619,6 +693,7 @@ const DEFAULT_APP = {
 	isWakeLockEnabled: false,
 	isDndEnabled: false,
 	isPinnedModeEnabled: false,
+	apkAutoPip: false,
 	showHeaderUndoBtn: false,
 	showHeaderLandscapeLockBtn: false,
 	lastSequence: null,
@@ -695,6 +770,7 @@ const DEFAULT_APP = {
 		cameraQuality: 'full', // 'low' | 'medium' | 'full' - caps getUserMedia resolution/frameRate for AR camera, hand tracking, pitch detection mic
 		hapticsLevel: 'normal', // 'off' | 'light' | 'normal' - real navigator.vibrate() duration
 		volumePct: 100, // 10-100, scales the real GainNode output and speech synthesis volume
+		hwBrightPct: 0, lowRefresh: false, autoOnSaver: false, autoBattPct: 0, // APK only: real brightness (0 = system), 60 Hz cap, auto Eco on Battery Saver / low battery
 		screenDimPct: 0 // 0-60, real CSS overlay dim - the web platform has no API to control actual hardware brightness
 	},
 
@@ -4616,6 +4692,7 @@ class SettingsManager {
 			const dimPct = active ? Math.min(60, Math.max(0, cfg.screenDimPct || 0)) : 0;
 			dimOverlay.style.opacity = (dimPct / 100).toString();
 		}
+		if (window.apkApplyEco) window.apkApplyEco(active, cfg);
 		this.callbacks.onSave();
 	}
 	initEcoModeConfigUI() {
@@ -4650,6 +4727,25 @@ class SettingsManager {
 				this.applyEcoModeConfig();
 			};
 		}
+		const apkChk = { 'eco-lowrefresh-toggle': 'lowRefresh', 'eco-autosaver-toggle': 'autoOnSaver' };
+		Object.keys(apkChk).forEach(elId => {
+			const el = document.getElementById(elId); if (!el) return;
+			el.checked = !!cfg[apkChk[elId]];
+			el.onchange = (e) => { this.appSettings.ecoModeConfig[apkChk[elId]] = e.target.checked; this.applyEcoModeConfig(); };
+		});
+		const hwSl = document.getElementById('eco-hwbright-slider'), hwVal = document.getElementById('eco-hwbright-val');
+		if (hwSl) {
+			hwSl.value = String(cfg.hwBrightPct || 0);
+			const show = () => { if (hwVal) hwVal.textContent = (+hwSl.value) ? hwSl.value + '%' : '(system)'; };
+			show();
+			hwSl.oninput = () => { show(); this.appSettings.ecoModeConfig.hwBrightPct = +hwSl.value; this.applyEcoModeConfig(); };
+		}
+		const abSel = document.getElementById('eco-autobatt-select');
+		if (abSel) { abSel.value = String(cfg.autoBattPct || 0); abSel.onchange = (e) => { this.appSettings.ecoModeConfig.autoBattPct = parseInt(e.target.value, 10) || 0; this.applyEcoModeConfig(); }; }
+		const apChk = document.getElementById('apk-autopip-toggle');
+		if (apChk) { apChk.checked = !!this.appSettings.apkAutoPip; apChk.onchange = (e) => { this.appSettings.apkAutoPip = e.target.checked; fmn('pipAuto', { on: e.target.checked }); this.callbacks.onSave(); }; }
+		const dndBtn = document.getElementById('apk-dnd-access-btn');
+		if (dndBtn) dndBtn.onclick = () => fmn('dndSettings');
 		const cameraSel = document.getElementById('eco-camera-quality-select');
 		if (cameraSel) {
 			cameraSel.value = cfg.cameraQuality || 'full';
@@ -9797,6 +9893,7 @@ function initGlobalListeners() {
 	}
 }
 window.wakelockToggle = async function(enable) {
+	if (FMN) { fmn('keepAwake', { on: !!enable }); if (enable) window.apkApplyEco(!!appSettings.isEcoModeEnabled, appSettings.ecoModeConfig); }
 	try {
 		if (('wakeLock' in navigator)) {
 			if (enable) {
@@ -9872,6 +9969,7 @@ function isHeaderBtnOn(id) {
 // still need it, otherwise turning one off would yank fullscreen out from under the others.
 function releaseFullscreenIfUnused() {
 	if (appSettings.isPinnedModeEnabled || isPortraitLocked || isLandscapeLocked || isHeaderBtnOn('headerfullscreenbtn')) return;
+	if (FMN) { fmn('immersive', { on: false }); return; }
 	try {
 		if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen();
 	} catch (err) {
@@ -9891,6 +9989,7 @@ function updateLandscapeLockBtnState() {
 	btn.classList.toggle('ring-emerald-500', isLandscapeLocked);
 }
 async function attemptNativeLockBestEffort() {
+	if (FMN) { fmn('orientation', { mode: 'portrait' }); return; }
 	// Best-effort only: on devices where this actually works it reinforces the visual
 	// compensation (angle stays 0, so computeAndApplyRotation is a no-op). On devices
 	// where it doesn't - which is most installed Android WebAPKs, per platform research -
@@ -9903,6 +10002,7 @@ async function attemptNativeLockBestEffort() {
 	}
 }
 async function attemptNativeLandscapeLockBestEffort() {
+	if (FMN) { fmn('orientation', { mode: 'landscape' }); return; }
 	if (!orientationLockSupported()) return;
 	try {
 		await window.screen.orientation.lock('landscape-primary');
@@ -9925,6 +10025,7 @@ function unlockOrientation() {
 	if (orientationLockSupported()) {
 		try { window.screen.orientation.unlock(); } catch (e) { /* non-fatal, CSS compensation is already off */ }
 	}
+	if (FMN) fmn('orientation', { mode: 'auto' });
 	isPortraitLocked = false;
 	updatePortraitLockBtnState();
 	computeAndApplyRotation();
@@ -9955,6 +10056,7 @@ function unlockLandscapeOrientation() {
 	if (orientationLockSupported()) {
 		try { window.screen.orientation.unlock(); } catch (e) { /* non-fatal, CSS compensation is already off */ }
 	}
+	if (FMN) fmn('orientation', { mode: 'auto' });
 	isLandscapeLocked = false;
 	updateLandscapeLockBtnState();
 	computeAndApplyRotation();
@@ -9970,7 +10072,7 @@ window.toggleLandscapeLock = function() {
 	}
 };
 function pipSupported() {
-	return !!(document.pictureInPictureEnabled && HTMLCanvasElement.prototype.captureStream);
+	return !!FMN || !!(document.pictureInPictureEnabled && HTMLCanvasElement.prototype.captureStream);
 }
 function readVisibleSequence(machineIndex) {
 	if (typeof machineIndex === 'number') {
@@ -10118,6 +10220,7 @@ async function exitPipMode() {
 	syncPipSequenceOnlyMode();
 }
 async function requestAppFullscreen() {
+	if (FMN) { await fmn('immersive', { on: true }); return true; }
 	const el = document.documentElement;
 	try {
 		if (document.fullscreenElement) return true;
@@ -10147,9 +10250,11 @@ async function enterPinnedMode() {
 	document.body.classList.add('pinned-mode');
 	armPinnedBackTrap();
 	await requestAppFullscreen();
+	if (FMN) { await fmn('pinStart'); apkPinWatch(true); showToast('Pinned 📌 - confirm Android screen pinning'); return; }
 	showToast('Pinned 📌 - back gesture is blocked');
 }
 async function exitPinnedMode() {
+	if (FMN) { apkPinWatch(false); fmn('pinStop'); }
 	document.body.classList.remove('pinned-mode');
 	disarmPinnedBackTrap();
 	if (pinnedFullscreenRearm) {
@@ -10772,6 +10877,12 @@ const startApp = async () => {
 	const headerfullscreenbtn = document.getElementById('headerfullscreenbtn');
 	if (headerfullscreenbtn) {
 		headerfullscreenbtn.onclick = () => {
+			if (FMN) {
+				const on = !headerfullscreenbtn.classList.contains('ring-2');
+				headerfullscreenbtn.classList.toggle('ring-2', on); headerfullscreenbtn.classList.toggle('ring-emerald-500', on);
+				if (on) fmn('immersive', { on: true }); else releaseFullscreenIfUnused();
+				return;
+			}
 			if (!document.fullscreenElement) {
 				document.documentElement.requestFullscreen().catch(err => {
 						console.warn(`Fullscreen error: ${err.message}`);
@@ -10797,8 +10908,13 @@ const startApp = async () => {
 	}
 	const headerdndbtn = document.getElementById('headerdndbtn');
 	if (headerdndbtn) {
-		headerdndbtn.onclick = () => {
+		headerdndbtn.onclick = async () => {
 			const enabling = !appSettings.isDndEnabled;
+			if (FMN) {
+				const acc = await fmn('dndAccess');
+				if (!acc || !acc.granted) { showToast('Allow Follow Me under Do Not Disturb access, then tap 🔕 again'); fmn('dndSettings'); return; }
+				await fmn('dndSet', { on: enabling });
+			}
 			appSettings.isDndEnabled = enabling;
 			if (typeof saveState === 'function') saveState();
 			headerdndbtn.classList.toggle('ring-2', enabling);
@@ -10809,6 +10925,7 @@ const startApp = async () => {
 	const headerpipbtn = document.getElementById('headerpipbtn');
 	if (headerpipbtn) {
 		headerpipbtn.onclick = async () => {
+			if (FMN) { const r = Math.max(0.45, Math.min(2.3, window.innerWidth / Math.max(1, window.innerHeight))); await fmn('pipEnter', { w: Math.round(r * 100), h: 100 }); return; }
 			if (document.pictureInPictureElement) {
 				await exitPipMode();
 				headerpipbtn.classList.remove('ring-2', 'ring-emerald-500');

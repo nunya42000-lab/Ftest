@@ -1088,3 +1088,11 @@ html body.practice-on.practice-on.practice-on.practice-on.practice-on.practice-o
 html body.ar-active.practice-on #sequence-container { display: flex !important; }
 html body.ar-active.practice-on .pr-panel { background-color: rgba(18, 18, 18, 0.55); }
 html body.ar-active.practice-on #ar-record-btn { left: auto; right: .75rem; bottom: auto; top: 50%; width: 3.5rem; height: 3.5rem; font-size: .8rem; transform: translateY(-50%) !important; }
+
+/* ===== APK / PWA visibility ===== */
+.apk-only { display: none !important; }
+html.is-apk .apk-only { display: block !important; }
+html.is-apk .apk-only.flex { display: flex !important; }
+html.is-apk .pwa-only { display: none !important; }
+/* Native Picture-in-Picture: only the sequence area stays. */
+body.pip-native header, body.pip-native #input-footer, body.pip-native #practice-ctrl, body.pip-native #gesture-pad-wrapper { display: none !important; }

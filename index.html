@@ -138,7 +138,10 @@
 						<input type="checkbox" id="dont-introToggle" class="mr-2 rounded">
 						<span>Don't show again</span>
 					</label>
-					<button id="close-game-setup-modal" class="px-8 py-3 text-white bg-primary-app hover:opacity-90 rounded-lg font-bold shadow-lg transition transform active:scale-95">PLAY</button>
+					<div class="flex items-center gap-2">
+						<a id="apk-download-link" href="https://github.com/OWNER/REPO/releases/download/latest/FollowMe.apk" class="pwa-only px-3 py-3 bg-gray-700 hover:bg-gray-600 rounded-lg text-white font-bold text-sm transition text-center">⬇️ Android APK</a>
+						<button id="close-game-setup-modal" class="px-8 py-3 text-white bg-primary-app hover:opacity-90 rounded-lg font-bold shadow-lg transition transform active:scale-95">PLAY</button>
+					</div>
 				</div>
 			</div>
 		</div>
@@ -1375,6 +1378,20 @@
 								<button id="test-voice-btn" class="w-full py-2 bg-gray-700 text-white rounded font-bold text-xs mt-3">Test Voice 🔊</button>
 							</div>
 						</details>
+						<details class="apk-only group rounded-lg border border-custom bg-black bg-opacity-30 open:bg-opacity-50">
+							<summary class="cursor-pointer p-3 font-bold select-none flex justify-between items-center text-primary-app">
+								<span>Android App 📱</span>
+								<span class="group-open:rotate-180 transition-transform text-gray-500">▼</span>
+							</summary>
+							<div class="p-3 border-t border-gray-700 space-y-3">
+								<div class="flex items-center justify-between p-2 rounded-lg border border-custom settings-input">
+									<span class="text-xs font-bold">Auto Picture-in-Picture when leaving the app</span>
+									<input type="checkbox" id="apk-autopip-toggle" class="h-5 w-5 accent-indigo-500">
+								</div>
+								<button id="apk-dnd-access-btn" type="button" class="w-full px-3 py-2 bg-gray-700 hover:bg-gray-600 rounded-lg text-white font-bold text-sm">Open Do Not Disturb access settings 🔕</button>
+								<p class="text-[10px] text-gray-400">Pinned Mode uses Android screen pinning (confirm the prompt; to leave, hold Back and Overview together, or turn Pinned Mode off). Do Not Disturb needs the access above granted once. Orientation locks, Fullscreen and Picture-in-Picture are real Android controls here.</p>
+							</div>
+						</details>
 						<details class="group rounded-lg border border-custom bg-black bg-opacity-30 open:bg-opacity-50">
 							<summary class="cursor-pointer p-3 font-bold select-none flex justify-between items-center text-primary-app">
 								<span>Eco Mode 🔋</span>
@@ -1450,6 +1467,26 @@
 									<label class="block text-xs font-bold mb-1 text-muted-custom">Screen Dim <span id="eco-dim-val" class="text-gray-400 font-normal"></span></label>
 									<input type="range" id="eco-dim-slider" min="0" max="60" step="5" value="0" class="w-full accent-indigo-500">
 									<p class="text-[10px] text-gray-400 mt-1">A real on-screen dim overlay - the web platform has no way to control your device's actual hardware brightness, so this is an honest visual substitute.</p>
+								</div>
+
+								<div class="apk-only ctrl-row">
+									<label class="block text-xs font-bold mb-1 text-muted-custom">Real Screen Brightness <span id="eco-hwbright-val" class="text-gray-400 font-normal"></span></label>
+									<input type="range" id="eco-hwbright-slider" min="0" max="100" step="5" value="0" class="w-full accent-indigo-500">
+									<p class="text-[10px] text-gray-400 mt-1">Android app only. Sets the actual screen brightness while Eco Mode is on (far left = leave it to the system).</p>
+								</div>
+								<div class="apk-only flex items-center justify-between p-2 rounded-lg border border-custom settings-input">
+									<span class="text-xs font-bold">Cap screen to 60 Hz</span>
+									<input type="checkbox" id="eco-lowrefresh-toggle" class="h-5 w-5 accent-indigo-500">
+								</div>
+								<div class="apk-only flex items-center justify-between p-2 rounded-lg border border-custom settings-input">
+									<span class="text-xs font-bold">Turn Eco Mode on with Battery Saver</span>
+									<input type="checkbox" id="eco-autosaver-toggle" class="h-5 w-5 accent-indigo-500">
+								</div>
+								<div class="apk-only">
+									<label class="block text-xs font-bold mb-1 text-muted-custom">Turn Eco Mode on at low battery</label>
+									<select id="eco-autobatt-select" class="settings-input w-full p-2 rounded text-sm font-semibold shadow-sm">
+										<option value="0" selected>Off</option><option value="30">30%</option><option value="20">20%</option><option value="15">15%</option><option value="10">10%</option>
+									</select>
 								</div>
 
 							</div>
@@ -1765,6 +1802,20 @@
 </div>
 </details>
 <details class="group bg-white/5 rounded-lg border border-gray-700 open:bg-white/10 transition-colors">
+<summary class="cursor-pointer p-3 font-bold select-none flex justify-between items-center text-emerald-400">
+<span>📱 Android App (APK)</span>
+<span class="group-open:rotate-180 transition-transform">▼</span>
+</summary>
+<div class="p-3 text-xs opacity-90 space-y-3 border-t border-gray-700 mt-2 pt-2">
+<p><strong>Get it:</strong> The ⬇️ Android APK button on the welcome screen downloads it. Allow your browser to install unknown apps once. Everything else works the same as the web app.</p>
+<p><strong>Pinned Mode 📌:</strong> Uses real Android screen pinning, so Back, Home and Recents are blocked. Confirm Android's prompt. If nothing appears, turn on Settings → Security → App pinning. To leave, turn Pinned Mode off or hold Back and Overview together.</p>
+<p><strong>Do Not Disturb 🔕:</strong> Silences calls and notifications but keeps the app's own sound. The first time, Android opens its Do Not Disturb access page: switch Follow Me on, come back and tap 🔕 again. Your previous setting is restored when you turn it off or close the app.</p>
+<p><strong>Orientation locks:</strong> Portrait Lock and Landscape Lock truly lock the screen. Landscape works on either side.</p>
+<p><strong>Picture-in-Picture:</strong> The PiP header button shrinks the app into a floating window. Settings → Advanced → Android App can enter it automatically when you leave the app.</p>
+<p><strong>Eco Mode extras:</strong> Real screen brightness, a 60 Hz cap, a keep-awake limit that really lets the screen sleep, and Eco Mode turning itself on with Battery Saver or at 30, 20, 15 or 10% battery.</p>
+</div>
+</details>
+<details class="group bg-white/5 rounded-lg border border-gray-700 open:bg-white/10 transition-colors">
 <summary class="cursor-pointer p-3 font-bold select-none flex justify-between items-center text-purple-400">
 <span>⚙️ General Tab (Toggles)</span>
 <span class="group-open:rotate-180 transition-transform">▼</span>
@@ -1797,7 +1848,7 @@
 <div><strong>Wake Lock 💡:</strong> Keeps the screen awake.</div>
 <div><strong>Do Not Disturb 🔕:</strong> Header button that silences toasts, all vibration and spoken audio. Off at every launch. It doesn't touch your phone's own Do Not Disturb.</div>
 <div><strong>Full Screen 🔲:</strong> Hides the browser bars.</div>
-<div><strong>Pinned Mode 📌:</strong> Header button for fullscreen plus a back-gesture block. Off at every launch. It can't trigger Android's own screen pinning.</div>
+<div><strong>Pinned Mode 📌:</strong> Header button for fullscreen plus a back-gesture block. Off at every launch. In the browser app it can't trigger Android's own screen pinning; in the Android APK it does (confirm the prompt, then hold Back and Overview together to leave).</div>
 <div><strong>Portrait Lock 🔒 / Landscape Lock 🔐:</strong> Header buttons that hold the layout in portrait or landscape however you rotate the device. Only one lock can be on at a time.</div>
 <div><strong>Upside Down 🙃:</strong> Flips the interface 180° for a partner facing you.</div>
 <div><strong>Bigger Buttons:</strong> Hides menus and makes every key square.</div>
